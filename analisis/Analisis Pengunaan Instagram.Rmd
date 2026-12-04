@@ -1,0 +1,145 @@
+---
+title: "Analisis Pengaruh Penggunaan Instagram terhadap Kepuasan Pengguna"
+author: "Alfan Ghaisan Hafidz"
+date: "2026-12-04"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+
+## 1. Load Data dan Cek Jumlah Sampel
+```{r load-data}
+library(ggplot2)
+library(dplyr)
+library(lmtest)
+library(car)
+library(psych)
+
+raw_df <- read.csv("data_asli.csv", check.names = FALSE) %>%
+  slice(1:50)
+
+# Cek untuk memastikan total data menjadi pas 50 responden
+cat("Total responden terbaca:", nrow(raw_df), "orang\n")
+cat("Total kolom:", ncol(raw_df), "kolom\n")
+
+# Konversi jawaban Likert (kolom 7 sampai 24) menjadi angka 1-4
+ubah_likert <- function(x) {
+  case_when(
+    trimws(x) == "Sangat Tidak Setuju" ~ 1,
+    trimws(x) == "Tidak Setuju"        ~ 2,
+    trimws(x) == "Setuju"              ~ 3,
+    trimws(x) == "Sangat Setuju"       ~ 4,
+    TRUE ~ NA_real_
+  )
+}
+
+item_df <- raw_df %>%
+  select(7:24) %>%
+  mutate(across(everything(), ubah_likert))
+
+colnames(item_df) <- c(
+  paste0("X1_", 1:5),
+  paste0("X2_", 1:5),
+  paste0("X3_", 1:4),
+  paste0("Y_",  1:4)
+)
+```
+
+## 2. Uji Validitas dan Reliabilitas Kuesioner
+```{r validitas-reliabilitas}
+# Reliabilitas (Cronbach's Alpha) & Validitas (Korelasi item-total r.drop) per variabel
+cat("=== UJI RELIABILITAS & VALIDITAS X1 (Algoritma Reels) ===\n")
+alpha(item_df[, paste0("X1_", 1:5)])
+
+cat("\n=== UJI RELIABILITAS & VALIDITAS X2 (Navigasi Antarmuka) ===\n")
+alpha(item_df[, paste0("X2_", 1:5)])
+
+cat("\n=== UJI RELIABILITAS & VALIDITAS X3 (Intensitas Doomscrolling) ===\n")
+alpha(item_df[, paste0("X3_", 1:4)])
+
+cat("\n=== UJI RELIABILITAS & VALIDITAS Y (Kepuasan Pengguna) ===\n")
+alpha(item_df[, paste0("Y_", 1:4)])
+```
+
+## 3. Agregasi Skor Variabel & Statistik Deskriptif
+```{r deskriptif}
+df <- tibble(
+  ID_Responden = raw_df[[2]],
+  Prodi        = raw_df[[4]],
+  Frekuensi    = raw_df[[6]],
+  X1 = rowMeans(item_df[, paste0("X1_", 1:5)]),
+  X2 = rowMeans(item_df[, paste0("X2_", 1:5)]),
+  X3 = rowMeans(item_df[, paste0("X3_", 1:4)]),
+  Y  = rowMeans(item_df[, paste0("Y_",  1:4)])
+)
+
+describe(df[, c("X1", "X2", "X3", "Y")])
+```
+
+## 4. Regresi Linear Berganda (Uji t, Uji F, R-Squared)
+```{r regresi}
+model_full <- lm(Y ~ X1 + X2 + X3, data = df)
+summary(model_full)
+```
+
+## 5. Lima Uji Asumsi Klasik
+```{r asumsi-klasik}
+# 1. Linearitas (Ramsey RESET) -> Lolos jika p > 0.05
+resettest(model_full, power = 2:3, type = "regressor")
+
+# 2. Normalitas Residual (Shapiro-Wilk) -> Lolos jika p > 0.05
+shapiro.test(residuals(model_full))
+
+# 3. Homoskedastisitas (Breusch-Pagan) -> Lolos jika p > 0.05
+bptest(model_full)
+
+# 4. Non-Autokorelasi (Breusch-Godfrey) -> Lolos jika p > 0.05
+bgtest(model_full, order = 1)
+
+# 5. Non-Multikolinearitas (VIF) -> Lolos jika VIF < 10
+vif(model_full)
+```
+
+## 6. Evaluasi Prediksi (Train-Test Split 80:20 & RMSE)
+```{r evaluasi}
+set.seed(2026)
+n <- nrow(df)
+train_idx <- sample(1:n, size = round(0.8 * n))
+
+train_data <- df[train_idx, ]
+test_data  <- df[-train_idx, ]
+
+model_train <- lm(Y ~ X1 + X2 + X3, data = train_data)
+pred_test   <- predict(model_train, newdata = test_data)
+
+rmse_test <- sqrt(mean((test_data$Y - pred_test)^2))
+cat(sprintf("RMSE pada Data Uji (n = %d): %.3f poin\n", nrow(test_data), rmse_test))
+```
+
+## 7. Grafik Nilai Aktual vs Prediksi Model (300 dpi)
+```{r grafik, fig.width=5.5, fig.height=5, dpi=300}
+df$Prediksi <- predict(model_full)
+
+plot_aktual_prediksi <- ggplot(df, aes(x = Prediksi, y = Y)) +
+  geom_abline(intercept = 0, slope = 1, color = "#8b2635", linewidth = 1) +
+  geom_jitter(color = "#1f4e78", size = 2.8, alpha = 0.75, width = 0.015, height = 0.025) +
+  labs(
+    x = "Prediksi model (skor 1-4)",
+    y = "Aktual (skor 1-4)"
+  ) +
+  coord_cartesian(xlim = c(1.3, 4.1), ylim = c(0.9, 4.1)) +
+  theme_classic(base_size = 12) +
+  theme(
+    axis.title = element_text(face = "bold", color = "black"),
+    axis.text = element_text(color = "black"),
+    panel.grid = element_blank()
+  )
+
+print(plot_aktual_prediksi)
+
+ggsave("gambar1_aktual_vs_prediksi.png",
+       plot = plot_aktual_prediksi,
+       width = 5.5, height = 5, dpi = 300)
+```
